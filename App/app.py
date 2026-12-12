@@ -1,9 +1,12 @@
+
 import os
+import html
 import pymysql
-from flask import Flask, request, redirect, url_for, send_from_directory
+
+from flask import Flask, request, redirect, url_for
 from werkzeug.utils import secure_filename
 
-app = Flask(_name_)
+app = Flask(__name__)
 
 DB_HOST = os.environ.get("DB_HOST", "")
 DB_USER = os.environ.get("DB_USER", "admin")
@@ -13,8 +16,13 @@ EFS_MOUNT = os.environ.get("EFS_MOUNT", "/mnt/efs")
 
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
+ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "gif", "webp"}
+
 
 def get_db():
+    if not DB_HOST or not DB_PASSWORD:
+        raise RuntimeError("Database configuration is incomplete.")
+
     return pymysql.connect(
         host=DB_HOST,
         user=DB_USER,
@@ -29,16 +37,24 @@ def efs_mounted():
     return os.path.ismount(EFS_MOUNT)
 
 
+def allowed_file(filename):
+    return (
+        "." in filename
+        and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+    )
+
+
 @app.route("/health")
 def health():
+    db_status = "NOT connected"
+    efs_status = "mounted" if efs_mounted() else "NOT mounted"
+
     try:
         conn = get_db()
         conn.close()
         db_status = "connected"
     except Exception:
-        db_status = "NOT connected"
-
-    efs_status = "mounted" if efs_mounted() else "NOT mounted"
+        pass
 
     result = f"Database: {db_status}\nEFS: {efs_status}\n"
 
@@ -52,11 +68,14 @@ def health():
 
 @app.route("/")
 def home():
+    conn = None
+
     try:
         conn = get_db()
 
         with conn.cursor() as cursor:
             cursor.execute("SHOW TABLES")
+
             tables = [
                 list(row.values())[0]
                 for row in cursor.fetchall()
@@ -66,7 +85,7 @@ def home():
             students = []
 
             for table in tables:
-                safe_table = table.replace("", "`")
+                safe_table = "`" + table.replace("`", "``") + "`"
                 cursor.execute(f"SELECT * FROM {safe_table} LIMIT 100")
                 records = cursor.fetchall()
 
@@ -92,21 +111,22 @@ def home():
 
             profiles = cursor.fetchall()
 
-        conn.close()
-
         student_rows = ""
 
         for student in students:
             student_rows += "<tr>"
+
             for value in student.values():
-                student_rows += f"<td>{value if value is not None else ''}</td>"
+                safe_value = html.escape(str(value if value is not None else ""))
+                student_rows += f"<td>{safe_value}</td>"
+
             student_rows += "</tr>"
 
         student_headers = ""
 
         if students:
             for column in students[0].keys():
-                student_headers += f"<th>{column}</th>"
+                student_headers += f"<th>{html.escape(str(column))}</th>"
 
         profile_cards = ""
 
@@ -114,19 +134,30 @@ def home():
             photo = ""
 
             if profile["photo_name"]:
+                photo_url = url_for(
+                    "photos",
+                    filename=profile["photo_name"]
+                )
+
                 photo = (
-                    f'<img src="/photos/{profile["photo_name"]}" '
+                    f'<img src="{html.escape(photo_url, quote=True)}" '
                     'width="100" height="100" '
                     'style="object-fit:cover;border-radius:10px;">'
                 )
 
+            safe_name = html.escape(str(profile["name"]))
+            safe_roll = html.escape(str(profile["roll_no"]))
+
             profile_cards += f"""
                 <div class="profile">
                     {photo}
-                    <h3>{profile['name']}</h3>
-                    <p>Roll No: {profile['roll_no']}</p>
+                    <h3>{safe_name}</h3>
+                    <p>Roll No: {safe_roll}</p>
                 </div>
             """
+
+        database_status = "Connected"
+        efs_status = "Mounted" if efs_mounted() else "Not mounted"
 
         return f"""
         <!DOCTYPE html>
@@ -163,7 +194,6 @@ def home():
                 table {{
                     width: 100%;
                     border-collapse: collapse;
-                    overflow-x: auto;
                 }}
                 th, td {{
                     padding: 12px;
@@ -199,12 +229,13 @@ def home():
                 <h1>CampusConnect</h1>
                 <p>Student Management Portal</p>
             </header>
+
             <main>
                 <section class="card">
                     <h2>Welcome to CampusConnect</h2>
                     <p>Your student directory and profile management portal.</p>
-                    <p>Database: Connected</p>
-                    <p>EFS: {"Mounted" if efs_mounted() else "Not mounted"}</p>
+                    <p>Database: {database_status}</p>
+                    <p>EFS: {efs_status}</p>
                 </section>
 
                 <section class="card">
@@ -245,7 +276,11 @@ def home():
         """
 
     except Exception as error:
-        return f"Application error: {error}", 500
+        return f"Application error: {html.escape(str(error))}", 500
+
+    finally:
+        if conn:
+            conn.close()
 
 
 @app.route("/add", methods=["POST"])
@@ -266,45 +301,49 @@ def add_profile():
         if photo and photo.filename:
             filename = secure_filename(photo.filename)
 
-            if not filename:
-                return "Invalid photo filename.", 400
+            if not filename or not allowed_file(filename):
+                return "Only JPG, JPEG, PNG, GIF and WEBP images are allowed.", 400
 
             photo_name = secure_filename(roll_no + "_" + filename)
+
             os.makedirs(EFS_MOUNT, exist_ok=True)
             photo.save(os.path.join(EFS_MOUNT, photo_name))
 
         conn = get_db()
 
-        with conn.cursor() as cursor:
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS campusconnect_profiles (
-                    id INT AUTO_INCREMENT PRIMARY KEY,
-                    name VARCHAR(150) NOT NULL,
-                    roll_no VARCHAR(50) NOT NULL,
-                    photo_name VARCHAR(255),
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS campusconnect_profiles (
+                        id INT AUTO_INCREMENT PRIMARY KEY,
+                        name VARCHAR(150) NOT NULL,
+                        roll_no VARCHAR(50) NOT NULL,
+                        photo_name VARCHAR(255),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
 
-            cursor.execute("""
-                INSERT INTO campusconnect_profiles
-                (name, roll_no, photo_name)
-                VALUES (%s, %s, %s)
-            """, (name, roll_no, photo_name))
+                cursor.execute("""
+                    INSERT INTO campusconnect_profiles
+                    (name, roll_no, photo_name)
+                    VALUES (%s, %s, %s)
+                """, (name, roll_no, photo_name))
 
-        conn.commit()
-        conn.close()
+            conn.commit()
+
+        finally:
+            conn.close()
 
         return redirect(url_for("home"))
 
     except Exception as error:
-        return f"Profile error: {error}", 500
+        return f"Profile error: {html.escape(str(error))}", 500
 
 
 @app.route("/photos/<path:filename>")
 def photos(filename):
-    return send_from_directory(EFS_MOUNT, filename)
+    return __import__("flask").send_from_directory(EFS_MOUNT, filename)
 
 
-if _name_ == "_main_":
+if __name__ == "__main__":
     app.run(host="0.0.0.0", port=8000)
