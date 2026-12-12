@@ -4,7 +4,7 @@ set -euxo pipefail
 
 # CampusConnect configuration
 RDS_ENDPOINT="campusconnect-db-136.c3mc44woqld6.ap-south-1.rds.amazonaws.com"
-DB_PASSWORD="varun2302"
+DB_PASSWORD="REPLACE_AT_LAUNCH"
 EFS_ID="fs-07309bc5378d34c7"
 GITHUB_USERNAME="varunkaushik2302"
 ROLL_NO="136"
