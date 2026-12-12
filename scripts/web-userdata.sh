@@ -6,7 +6,7 @@ RDS_ENDPOINT="YOUR_RDS_ENDPOINT"
 DB_PASSWORD="YOUR_RDS_PASSWORD"
 EFS_ID="YOUR_EFS_ID"
 GITHUB_USERNAME="YOUR_GITHUB_USERNAME"
-ROLL_NO="046"
+ROLL_NO="136"
 STUDENT_NAME="YOUR_NAME"
 
 DB_NAME="studentdb"
@@ -26,7 +26,7 @@ grep -q '/mnt/efs' /etc/fstab || echo \
 
 git clone -b main "https://github.com/${GITHUB_USERNAME}/aws-campusconnect-2tier-${ROLL_NO}.git" "$APP_DIR"
 
-cd "$APP_DIR/app"
+cd "$APP_DIR/App"
 pip3 install -r requirements.txt
 
 cat > /etc/campusconnect.env <<EOF
@@ -45,9 +45,9 @@ Description=CampusConnect Flask Application
 After=network.target
 
 [Service]
-WorkingDirectory=/opt/campusconnect/app
+WorkingDirectory=/opt/campusconnect/App
 EnvironmentFile=/etc/campusconnect.env
-ExecStart=/usr/local/bin/gunicorn --workers 2 --bind 0.0.0.0:80 app:app
+ExecStart=/usr/local/bin/gunicorn --workers 2 --bind 0.0.0.0:80 App:App
 Restart=always
 
 [Install]
